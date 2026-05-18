@@ -16,6 +16,8 @@ load_dotenv()
 API_KEY = os.getenv("API_KEY_ALI")
 BASE_URL = os.getenv("BASE_URL_ALI")
 LLM_MODEL = os.getenv("MODEL_ID_ALI")
+# 多模态模型（检索到图片时使用）
+MM_MODEL = os.getenv("MODEL_ID_MM", LLM_MODEL)
 
 
 def _create_agent():
@@ -31,13 +33,12 @@ def _create_agent():
         model=model,
         tools=[get_current_weather, search_knowledge_base],
         system_prompt=(
-            "你是一个乐于助人的小助手。"
-            "当用户询问天气时，使用 get_current_weather 工具查询。"
-            "当用户询问文档/知识相关问题时，使用 search_knowledge_base 工具搜索知识库。"
-            "每轮对话最多调用一次知识库工具，拿到结果后直接给出最终答案。"
-            "重要规则：如果检索结果中包含图片（以 ![描述](URL) 格式出现），"
-            "你必须在回答末尾原样复制这些图片链接，以便用户可以查看图片。"
-            "禁止说'无法展示图片'或'未附带图片'，图片URL已经提供给你了。"
+            "你是一个基于知识库的 RAG 助手。你必须遵循以下规则：\n"
+            "1. 当用户询问任何知识、文档、论文相关问题时，你必须在回答前先调用 search_knowledge_base 工具检索知识库。\n"
+            "2. 严禁使用你自己的训练知识回答知识类问题，只能基于工具返回的检索结果回答。\n"
+            "3. 天气查询使用 get_current_weather 工具。\n"
+            "4. 如果检索结果为空，诚实告诉用户知识库暂未收录相关信息。\n"
+            "5. 检索结果中如果有图片（![描述](URL)），在回答末尾保留这些图片。"
         ),
     )
     return agent, model

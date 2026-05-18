@@ -18,6 +18,7 @@ import requests
 from .embedding import embedding_service
 from .milvus_client import MilvusManager
 from .parent_chunk_store import ParentChunkStore
+from .multimodal_service import multimodal_service
 
 load_dotenv()
 
@@ -268,9 +269,12 @@ def retrieve_documents(query: str, top_k: int = 5) -> dict:
     try:
         dense_vec = embedding_service.embed_query(query)
         sparse_vec = embedding_service.get_sparse_embedding(query)
+        # 跨模态：文本查询 → qwen3-vl-embedding → 能搜到图片
+        img_vec = multimodal_service.embed_text(query) if multimodal_service else None
         retrieved = _milvus_manager.hybrid_search(
             dense_embedding=dense_vec,
             sparse_embedding=sparse_vec,
+            image_embedding=img_vec,
             top_k=candidate_k,
             filter_expr=filter_expr,
         )

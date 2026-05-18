@@ -88,6 +88,15 @@ class MilvusManager:
                             print(f"[MilvusManager] text字段长度 {old_len} -> 8000，重建中...")
                             client.drop_collection(self.collection_name)
                             break
+                    if f["name"] == "image_embedding":
+                        img_dim = None
+                        params = f.get("params", {})
+                        if isinstance(params, dict):
+                            img_dim = params.get("dim")
+                        if img_dim is not None and img_dim != 1024:
+                            print(f"[MilvusManager] image_embedding维度 {img_dim} -> 1024，重建中...")
+                            client.drop_collection(self.collection_name)
+                            break
                 else:
                     client.load_collection(self.collection_name)
                     return  # 集合已存在且字段正确，无需操作
@@ -98,7 +107,7 @@ class MilvusManager:
         schema.add_field("id", DataType.INT64, is_primary=True, auto_id=True)
         schema.add_field("dense_embedding", DataType.FLOAT_VECTOR, dim=dense_dim)
         schema.add_field("sparse_embedding", DataType.SPARSE_FLOAT_VECTOR)
-        schema.add_field("image_embedding", DataType.FLOAT_VECTOR, dim=512)  # CLIP 512维
+        schema.add_field("image_embedding", DataType.FLOAT_VECTOR, dim=1024)
         schema.add_field("content_type", DataType.VARCHAR, max_length=20)     # text/image/table  # ← Stage 4 新增
         schema.add_field("text", DataType.VARCHAR, max_length=8000)
         schema.add_field("filename", DataType.VARCHAR, max_length=255)
@@ -212,24 +221,10 @@ class MilvusManager:
         top_k: int = 5,
         rrf_k: int = 60,
         filter_expr: str = "",
+        image_embedding: list[float] = None,
     ) -> list[dict]:
         """
-        混合检索: 稠密向量 + BM25 稀疏向量 → RRF(Reciprocal Rank Fusion) 融合排名
-
-        工作流程:
-          1. 创建两个 AnnSearchRequest: 一个搜 dense_embedding, 一个搜 sparse_embedding
-          2. 每个请求独立检索 top_k*2 个候选（多取一些给 RRF 融合空间）
-          3. Milvus 执行 hybrid_search，内部用 RRFRanker 融合两路排名
-          4. RRF 公式: score(doc) = Σ 1/(k + rank_i(doc))
-             其中 rank_i(doc) 是文档在第 i 路检索中的排名，k=60 是平滑参数
-
-        为什么用 RRF 而不是加权求和?
-          加权求和需要调 α（dense 权重）和 β（sparse 权重），
-          不同场景最优 α 不同。RRF 是无参数算法，直接用排名倒数融合，
-          不需要调参，且实际效果通常不输精心调参的加权融合。
-
-        注意: hybrid_search() 返回的 hit 字段直接在 hit dict 顶层，
-             不同于 search() 的 hit["entity"] 结构。
+        混合检索：稠密 + BM25 稀疏 + 图片向量（可选）→ RRF 融合
         """
         output_fields = [
             "text", "filename", "file_type", "page_number",
@@ -237,42 +232,49 @@ class MilvusManager:
             "content_type", "image_path",
         ]
 
-        # 稠密搜索请求 — 在 dense_embedding 字段上做 ANN 搜索
-        dense_search = AnnSearchRequest(
-            data=[dense_embedding],      # 查询向量（1×1024）
-            anns_field="dense_embedding", # 在哪个字段上搜索
-            param={"metric_type": "IP", "params": {"ef": 64}},
-            limit=top_k * 2,            # 多取一些供 RRF 融合
-            expr=filter_expr,           # 过滤条件，如 "chunk_level == 3"
-        )
+        reqs = []
 
-        # 稀疏搜索请求 — 在 sparse_embedding 字段上做倒排搜索
-        sparse_search = AnnSearchRequest(
-            data=[sparse_embedding],     # 稀疏向量 {下标: 分数, ...}
+        # 稠密搜索
+        reqs.append(AnnSearchRequest(
+            data=[dense_embedding],
+            anns_field="dense_embedding",
+            param={"metric_type": "IP", "params": {"ef": 64}},
+            limit=top_k * 2,
+            expr=filter_expr,
+        ))
+
+        # 稀疏搜索
+        reqs.append(AnnSearchRequest(
+            data=[sparse_embedding],
             anns_field="sparse_embedding",
             param={"metric_type": "IP", "params": {"drop_ratio_search": 0.2}},
             limit=top_k * 2,
             expr=filter_expr,
-        )
+        ))
 
-        # RRF 排名融合器
-        #   k=60: 排名倒数加常数（经典默认值，来自 RRF 原论文）
-        #   含义: 在第 1 名贡献 1/61，第 10 名贡献 1/70，差距平滑
+        # 图片向量搜索（三路 hybrid）
+        if image_embedding:
+            reqs.append(AnnSearchRequest(
+                data=[image_embedding],
+                anns_field="image_embedding",
+                param={"metric_type": "IP", "params": {"ef": 64}},
+                limit=top_k * 2,
+                expr=filter_expr,
+            ))
+
         ranker = RRFRanker(k=rrf_k)
-
         client = self._get_client()
         results = client.hybrid_search(
             collection_name=self.collection_name,
-            reqs=[dense_search, sparse_search],  # 两个搜索请求
-            ranker=ranker,                        # RRF 融合
-            limit=top_k,                          # 最终返回 top_k 条
+            reqs=reqs,
+            ranker=ranker,
+            limit=top_k,
             output_fields=output_fields,
         )
 
         formatted = []
         for hits in results:
             for hit in hits:
-                # 注意：hybrid_search 返回格式不同于 search，字段在顶层
                 formatted.append({
                     "id": hit.get("id"),
                     "text": hit.get("text", ""),

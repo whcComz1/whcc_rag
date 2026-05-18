@@ -209,6 +209,56 @@ class DocumentLoader:
             lines.append("| " + " | ".join(row) + " |")
         return "\n".join(lines)
 
+    def _parse_word_with_images(self, file_path: str, image_dir: Path, filename: str) -> tuple[str, list[dict]]:
+        """Word: XML树遍历，文本+图片交错，图片用<<IMAGE:8hex>>占位"""
+        from docx import Document
+        import uuid
+
+        W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        W_P = f"{{{W_NS}}}p"
+        W_T = f"{{{W_NS}}}t"
+        A_BLIP = f"{{{A_NS}}}blip"
+        R_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+
+        image_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(file_path).stem
+        doc = Document(file_path)
+
+        parts = []
+        images = []
+        seen_rids = set()
+
+        for node in doc.element.body.iter():
+            if node.tag == W_P:
+                text = "".join(child.text or "" for child in node.iter() if child.tag == W_T)
+                if text.strip():
+                    parts.append(text)
+            elif node.tag == A_BLIP:
+                r_id = node.get(R_EMBED)
+                if not r_id or r_id in seen_rids:
+                    continue
+                seen_rids.add(r_id)
+                try:
+                    img_part = doc.part.related_parts[r_id]
+                    blob = img_part.blob
+                    if len(blob) < 1000:
+                        continue
+                    ph = f"<<IMAGE:{uuid.uuid4().hex[:8]}>>"
+                    img = Image.open(io.BytesIO(blob)).convert("RGB")
+                    img_path = image_dir / f"{stem}_{len(images)}.png"
+                    img.save(str(img_path), "PNG")
+                    parts.append(ph)
+                    images.append({
+                        "path": str(img_path), "page": 0,
+                        "idx": len(images), "width": img.width,
+                        "caption": "", "placeholder": ph,
+                    })
+                except Exception:
+                    continue
+
+        return "\n\n".join(parts), images
+
     # ======== 主入口 ========
 
     def load_document(self, file_path: str, filename: str,
@@ -237,9 +287,25 @@ class DocumentLoader:
         img_dir = images_root / Path(filename).stem
 
         try:
-            raw_docs = loader.load()
-            documents = []
-            page_global_chunk_idx = 0
+            # ---- Word 特殊处理：文本中嵌入图片占位符 ----
+            word_images: list[dict] = []
+            if is_word:
+                try:
+                    combined_text, word_images = self._parse_word_with_images(file_path, img_dir, filename)
+                    if combined_text.strip():
+                        class _FakeDoc:
+                            page_content = combined_text
+                            metadata = {"page": 0}
+                        raw_docs = [_FakeDoc()]
+                    else:
+                        raw_docs = loader.load()
+                except Exception:
+                    raw_docs = loader.load()
+                    word_images = []
+            elif is_pdf:
+                raw_docs = loader.load()
+            else:
+                raw_docs = loader.load()
 
             # ---- 表格提取 ----
             tables: list[dict] = []
@@ -256,19 +322,22 @@ class DocumentLoader:
             try:
                 if is_pdf:
                     images = self._extract_images_pdf(file_path, img_dir)
-                elif is_word:
-                    images = self._extract_images_docx(file_path, img_dir)
                 elif is_md:
                     images = self._extract_images_md(file_path, img_dir)
             except Exception:
                 pass
 
-            # ---- 文本分块 ----
+            # Word 占位符图片追加
+            images.extend(word_images)
+
+            # 文本分块
+            documents = []
+            page_global_chunk_idx = 0
             for doc in raw_docs:
                 base_doc = {
                     "filename": filename, "file_path": file_path,
                     "file_type": doc_type,
-                    "page_number": doc.metadata.get("page", 0),
+                    "page_number": doc.metadata.get("page", 0) if hasattr(doc, 'metadata') else 0,
                     "content_type": "text",
                 }
                 page_chunks = self._split_page_to_three_levels(
@@ -293,17 +362,23 @@ class DocumentLoader:
 
             # ---- 图片追加 ----
             for img in images:
-                caption = img.get("caption", "") or f"图片来自 {filename}"
+                if img.get("placeholder"):
+                    caption = img.get("placeholder", "")
+                    extra = {"image_placeholder": True}
+                else:
+                    caption = img.get("caption", "") or f"图片来自 {filename}"
+                    extra = {}
                 documents.append({
                     "filename": filename, "file_path": file_path,
                     "file_type": doc_type, "page_number": img.get("page", 0),
                     "content_type": "image",
                     "text": caption,
                     "image_path": img["path"],
-                    "image_remote": img.get("remote", False),  # HTTP 图片跳过 CLIP
+                    "image_remote": img.get("remote", False),
                     "chunk_id": f"{filename}::img::{img.get('idx', len(documents))}",
                     "parent_chunk_id": "", "root_chunk_id": "", "chunk_level": 3,
                     "chunk_idx": len(documents),
+                    **extra,
                 })
 
             return documents

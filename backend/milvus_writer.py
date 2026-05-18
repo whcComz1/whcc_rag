@@ -1,7 +1,8 @@
 """写入 Milvus — 支持文本/图片/表格三种类型"""
 from .embedding import embedding_service
-from .image_service import image_service
+from .multimodal_service import multimodal_service
 from .milvus_client import MilvusManager
+from .oss_service import upload_image, get_presigned_url, generate_image_key
 from PIL import Image
 
 MAX_TEXT_LEN = 1900
@@ -68,14 +69,19 @@ class MilvusWriter:
                     if progress_callback:
                         progress_callback(processed, total)
 
-        # ---- 图片（逐个处理） ----
+        # ---- 图片（上传 OSS → qwen3-vl-embedding） ----
         for d in image_docs:
             img_vec = None
             if not d.get("image_remote"):
                 try:
-                    img = Image.open(d["image_path"]).convert("RGB")
-                    img_vec = image_service.embed_image(img)
-                except Exception:
+                    oss_key = generate_image_key(d.get("filename", "unknown"))
+                    upload_image(d["image_path"], oss_key)
+                    img_vec = multimodal_service.embed_image_from_url(get_presigned_url(oss_key))
+                    # 存 OSS key（非签名 URL），检索时实时签名
+                    d["image_path"] = oss_key
+                    d["oss_key"] = oss_key
+                except Exception as e:
+                    print(f"[MilvusWriter] 图片嵌入失败: {d.get('chunk_id', '?')} — {e}")
                     img_vec = None
             dense_cap = embedding_service.get_embeddings([d.get("text", "")])
             sparse_cap = embedding_service.get_sparse_embeddings([d.get("text", "")])
@@ -98,7 +104,7 @@ class MilvusWriter:
         row = {
             "dense_embedding": dense_vec or [],
             "sparse_embedding": sparse_vec or {},
-            "image_embedding": img_vec or [0.0] * 512,  # 非图片用零向量占位
+            "image_embedding": img_vec or [0.0] * 1024,  # 非图片用零向量占位
             "text": _truncate_text(doc.get("text", "")),
             "content_type": content_type,
             "filename": doc.get("filename", ""),

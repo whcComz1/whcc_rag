@@ -244,7 +244,7 @@ def _supported(filename: str) -> bool:
 
 
 def _remove_bm25_stats(filename: str):
-    """删除前扣减 BM25 统计 + 清理图片子目录"""
+    """删除前扣减 BM25 统计 + 清理图片子目录 + OSS 图片"""
     try:
         rows = milvus_manager.query_all(
             filter_expr=f'filename == "{filename}"',
@@ -255,12 +255,20 @@ def _remove_bm25_stats(filename: str):
             embedding_service.increment_remove_documents(texts)
     except Exception:
         pass
-    # 删图片子目录: data/images/{文件stem}/
+    # 删本地图片子目录
     try:
         import shutil
         img_subdir = IMAGE_DIR / Path(filename).stem
         if img_subdir.exists():
             shutil.rmtree(str(img_subdir))
+    except Exception:
+        pass
+    # 删 OSS 图片
+    try:
+        from .oss_service import delete_by_prefix
+        prefix = f"rag_image/{Path(filename).stem}/"
+        deleted = delete_by_prefix(prefix)
+        print(f"[OSS] 已删除 {deleted} 张图片: {prefix}")
     except Exception:
         pass
 

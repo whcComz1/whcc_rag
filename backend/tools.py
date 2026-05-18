@@ -188,11 +188,16 @@ def search_knowledge_base(query: str) -> str:
         ctype = doc.get("content_type", "text")
         img = doc.get("image_path", "")
         if ctype == "image" and img:
-            img_url = img.replace("\\", "/").replace("D:/AHU/RagProject/whcc_rag/data/", "/data/")
+            # OSS key → 实时生成预签名 URL
+            if not img.startswith("http"):
+                try:
+                    from .oss_service import get_presigned_url
+                    img = get_presigned_url(img)
+                except Exception:
+                    pass
             formatted.append(
-                f"[{i}] {source} (Page {page}) [图片]\n"
-                f"    图片描述: {text}\n"
-                f"    图片URL（请直接嵌入回答中）: {img_url}"
+                f"[{i}] {source} (Page {page}) [图片] - 图片描述: {text}\n"
+                f"    (如需要，可在回答中用 ![{source} 图{i}]({img}) 嵌入这张图片)"
             )
             # 强制把图片嵌入检索结果，LLM会看到这张图
             formatted.append(f"    ![{source} P{page}]({img_url})")
