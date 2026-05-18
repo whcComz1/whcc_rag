@@ -1,0 +1,62 @@
+### 简单对话
+POST http://127.0.0.1:8000/chat
+Content-Type: application/json
+
+{
+  "message": "你好，请用一句话介绍你自己"
+}
+
+### 天气查询
+POST http://127.0.0.1:8000/chat
+Content-Type: application/json
+
+{
+  "message": "合肥今天天气怎么样"
+}
+
+### 上传 PDF 文档
+POST http://127.0.0.1:8000/documents/upload
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="file"; filename="RAG技术综述.pdf"
+Content-Type: application/pdf
+
+< ./data/documents/RAG技术综述.pdf
+--boundary--
+
+### 上传 Word 文档
+POST http://127.0.0.1:8000/documents/upload
+Content-Type: multipart/form-data; boundary=boundary
+
+--boundary
+Content-Disposition: form-data; name="file"; filename="test.docx"
+Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+
+< ./data/documents/test.docx
+--boundary--
+
+### 知识库检索（需先上传文档）
+POST http://127.0.0.1:8000/chat
+Content-Type: application/json
+
+{
+  "message": "这份文档主要讲了什么内容"
+}
+
+### 流式对话 — 打字机 + 实时检索步骤
+POST http://127.0.0.1:8000/chat/stream
+Content-Type: application/json
+
+{
+  "message": "RAG包括哪些方法分类学"
+}
+
+### 多轮对话（同一 session）
+POST http://127.0.0.1:8000/chat
+Content-Type: application/json
+
+{
+  "message": "北京的温度是多少",
+  "session_id": "test-session-1"
+}

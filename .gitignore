@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+eggs/
+*.egg
+
+# Virtual environment
+.venv/
+venv/
+ENV/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Data (contains uploaded files)
+data/uploads/
+data/*.pdf
+data/*.docx
+data/*.txt
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# pyright / mypy
+.mypy_cache/
+.pytest_cache/

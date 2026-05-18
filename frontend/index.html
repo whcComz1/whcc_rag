@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WHCC RAG</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+</head>
+<body>
+<div id="app">
+    <nav class="topbar">
+        <span class="brand">WHCC RAG</span>
+        <div class="tabs">
+            <button :class="{ active: tab === 'chat' }" @click="tab = 'chat'; showSessions = false">对话</button>
+            <button :class="{ active: tab === 'docs' }" @click="tab = 'docs'">文档</button>
+            <button v-if="tab === 'chat'" @click="loadSessions(); showSessions = !showSessions">历史</button>
+        </div>
+    </nav>
+
+    <div v-if="showSessions" class="sessions-panel">
+        <div class="sessions-head">
+            <span>历史会话</span>
+            <button @click="showSessions = false">✕</button>
+        </div>
+        <button @click="newSession" class="new-btn">+ 新对话</button>
+        <div class="sessions-list">
+            <div v-if="sessions.length === 0" class="empty">暂无历史</div>
+            <div v-for="s in sessions" :key="s.session_id"
+                 :class="['sess', { on: s.session_id === sessionId }]"
+                 @click="openSession(s.session_id)">
+                <div class="sess-main">
+                    <span>{{ s.session_id }}</span>
+                    <small>{{ s.message_count }} 条 · {{ new Date(s.updated_at).toLocaleString() }}</small>
+                </div>
+                <button @click.stop="deleteSession(s.session_id)">✕</button>
+            </div>
+        </div>
+    </div>
+
+    <div v-show="tab === 'chat'" class="chat-page">
+        <div class="messages" ref="chatArea" @scroll="checkScroll">
+            <div v-if="messages.length === 0" class="welcome">
+                <h3>RAG 知识库助手</h3>
+                <p>上传文档后向我提问</p>
+            </div>
+            <div v-for="(msg, i) in messages" :key="i" :class="['msg', msg.isUser ? 'user' : 'bot']">
+                <div v-if="!msg.isUser && msg.isThinking" class="thinking">
+                    <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+                    <span>{{ msg.ragSteps?.length ? msg.ragSteps[msg.ragSteps.length - 1].label : '思考中...' }}</span>
+                    <div class="steps">
+                        <div v-for="s in msg.ragSteps" :key="s.label">{{ s.icon }} {{ s.label }} <small v-if="s.detail">{{ s.detail }}</small></div>
+                    </div>
+                </div>
+                <div v-else>
+                    <div class="bubble" v-html="msg.isUser ? escape(msg.text) : md(msg.text)"></div>
+                    <div v-if="msg.sources && msg.sources.length" class="sources">
+                        <div class="sources-title">
+                            📚 引用来源
+                            <span v-if="msg.confidence" :class="['confidence', msg.confidence]">
+                                {{ msg.confidenceLabel }}
+                            </span>
+                        </div>
+                        <div v-for="s in msg.sources" :key="s.index" class="source-item">
+                            <div class="source-header">
+                                <span class="source-index">[{{ s.index }}]</span>
+                                <span class="source-file">{{ s.filename }}</span>
+                                <span class="source-page">P{{ s.page }}</span>
+                                <span v-if="s.content_type === 'image'" class="source-type">[图片]</span>
+                                <span v-if="s.content_type === 'table'" class="source-type">[表格]</span>
+                                <span class="source-score" :title="'原始分数: ' + s.score">
+                                    {{ s.relativeScore }}%
+                                </span>
+                            </div>
+                            <div v-if="s.content_type === 'image' && s.image_path" class="source-image">
+                                <img :src="s.image_path" :alt="'图片 ' + s.index" @click="openImage(s.image_path)">
+                            </div>
+                            <div class="source-preview">{{ s.text_preview }}...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="input-bar">
+            <textarea v-model="input" @keydown="onKey" @input="resize" placeholder="输入问题..." rows="1" ref="ta" :disabled="loading"></textarea>
+            <button v-if="loading" @click="stop" class="btn-stop">停止</button>
+            <button v-else @click="send" class="btn-send">发送</button>
+        </div>
+    </div>
+
+    <div v-show="tab === 'docs'" class="docs-page">
+        <div class="upload-row">
+            <input type="file" ref="fileInput" @change="onFile" accept=".pdf,.doc,.docx,.xls,.xlsx,.md,.txt" hidden>
+            <button @click="$refs.fileInput.click()">选择文件</button>
+            <span v-if="selectedFile">{{ selectedFile.name }}</span>
+            <button v-if="selectedFile" @click="upload" :disabled="uploading">{{ uploading ? '上传中...' : '上传' }}</button>
+        </div>
+        <div v-if="steps.length" class="progress">
+            <div v-for="s in steps" :key="s.key" :class="['pstep', s.status]">
+                <span>{{ s.label }}</span><span>{{ s.percent }}%</span>
+                <div class="bar"><div class="fill" :style="{width:s.percent+'%'}"></div></div>
+                <small v-if="s.message">{{ s.message }}</small>
+            </div>
+        </div>
+        <div class="doc-list">
+            <div class="doc-head">已上传文档 <button @click="loadDocs">刷新</button></div>
+            <div v-if="docs.length === 0" class="empty">暂无文档</div>
+            <div v-for="d in docs" :key="d.filename" :class="['doc', { del: deleteJobs[d.filename]?.status === 'running' }]">
+                <span>{{ icon(d.file_type) }}</span>
+                <div class="doc-info"><b>{{ d.filename }}</b><small>{{ d.file_type }} · {{ d.chunk_count }} 块</small></div>
+                <span v-if="deleteJobs[d.filename]" class="del-msg">{{ deleteJobs[d.filename].message }}</span>
+                <button @click="deleteDoc(d.filename)" :disabled="deleteJobs[d.filename]?.status === 'running'">删除</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="script.js"></script>
+</body>
+</html>
