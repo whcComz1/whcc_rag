@@ -66,7 +66,7 @@ createApp({
             this.resize()
             this.loading = true
             this.autoScroll = true
-            this.messages.push({ text: '', isUser: false, isThinking: true, ragSteps: [], sources: [] })
+            this.messages.push({ text: '', isUser: false, isThinking: true, ragSteps: [], sources: [], isMultimodalLoading: false })
             const idx = this.messages.length - 1
             this.scrollDown()
 
@@ -97,9 +97,14 @@ createApp({
                             const d = JSON.parse(raw)
                             if (d.type === 'content') {
                                 this.messages[idx].isThinking = false
+                                this.messages[idx].isMultimodalLoading = false
                                 this.messages[idx].text += d.content
                             } else if (d.type === 'rag_step') {
                                 this.messages[idx].ragSteps.push(d.step)
+                                console.log('[rag_step]', d.step)
+                                if (d.step.label && d.step.label.includes('多模态')) {
+                                    this.messages[idx].isMultimodalLoading = true
+                                }
                                 if (d.step.sources) {
                                     // 计算相对分数（相对于最高分）
                                     const sources = d.step.sources

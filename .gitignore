@@ -37,6 +37,8 @@ logs/
 
 # Data (contains uploaded files)
 data/uploads/
+data/images/
+data/documents
 data/*.pdf
 data/*.docx
 data/*.txt
@@ -47,3 +49,7 @@ data/*.txt
 # pyright / mypy
 .mypy_cache/
 .pytest_cache/
+
+# MD文档
+笔记.md
+PROJECT_LOG.md

@@ -55,6 +55,10 @@
                 </div>
                 <div v-else>
                     <div class="bubble" v-html="msg.isUser ? escape(msg.text) : md(msg.text)"></div>
+                    <div v-if="msg.isMultimodalLoading" class="multimodal-loading">
+                        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+                        <span>🖼️ 正在进行多模态图像理解...</span>
+                    </div>
                     <div v-if="msg.sources && msg.sources.length" class="sources">
                         <div class="sources-title">
                             📚 引用来源

@@ -228,11 +228,13 @@ class DocumentLoader:
         parts = []
         images = []
         seen_rids = set()
+        last_text = ""
 
         for node in doc.element.body.iter():
             if node.tag == W_P:
                 text = "".join(child.text or "" for child in node.iter() if child.tag == W_T)
                 if text.strip():
+                    last_text = text.strip()
                     parts.append(text)
             elif node.tag == A_BLIP:
                 r_id = node.get(R_EMBED)
@@ -249,10 +251,11 @@ class DocumentLoader:
                     img_path = image_dir / f"{stem}_{len(images)}.png"
                     img.save(str(img_path), "PNG")
                     parts.append(ph)
+                    caption = last_text[:200] if last_text else f"图片来自 {filename}"
                     images.append({
                         "path": str(img_path), "page": 0,
                         "idx": len(images), "width": img.width,
-                        "caption": "", "placeholder": ph,
+                        "caption": caption, "placeholder": ph,
                     })
                 except Exception:
                     continue
@@ -362,12 +365,8 @@ class DocumentLoader:
 
             # ---- 图片追加 ----
             for img in images:
-                if img.get("placeholder"):
-                    caption = img.get("placeholder", "")
-                    extra = {"image_placeholder": True}
-                else:
-                    caption = img.get("caption", "") or f"图片来自 {filename}"
-                    extra = {}
+                caption = img.get("caption", "") or f"图片来自 {filename}"
+                extra = {"image_placeholder": True} if img.get("placeholder") else {}
                 documents.append({
                     "filename": filename, "file_path": file_path,
                     "file_type": doc_type, "page_number": img.get("page", 0),

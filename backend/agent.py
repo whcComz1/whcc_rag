@@ -7,7 +7,7 @@ from langchain.chat_models import init_chat_model
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage, AIMessage, AIMessageChunk, SystemMessage
 
-from .tools import get_current_weather, search_knowledge_base, set_rag_step_queue
+from .tools import get_current_weather, search_knowledge_base, set_rag_step_queue, get_found_images
 from .database import SessionLocal
 from .models import User, ChatSession, ChatMessage
 
@@ -266,6 +266,23 @@ async def chat_with_agent_stream(user_text: str, username: str = "default", sess
                 if content:
                     full_response += content
                     await output_queue.put({"type": "content", "content": content})
+
+            # ---- 多模态精炼：检索到图片时，用 VL 模型看图重答 ----
+            img_keys = get_found_images()
+            if img_keys and MM_MODEL and MM_MODEL != LLM_MODEL:
+                from .oss_service import get_presigned_url as _oss_sign
+                img_urls = []
+                for k in img_keys[:4]:
+                    try:
+                        img_urls.append(_oss_sign(k))
+                    except Exception:
+                        pass
+                if img_urls and full_response.strip():
+                    await output_queue.put({"type": "rag_step", "step": {"icon": "🖼️", "label": "正在进行多模态图像理解..."}})
+                    refined = await _multimodal_refine(user_text, full_response, img_urls)
+                    if refined:
+                        await output_queue.put({"type": "content", "content": "\n\n---\n多模态模型理解：\n" + refined})
+
         except Exception as e:
             await output_queue.put({"type": "error", "content": str(e)})
         finally:
@@ -296,3 +313,31 @@ async def chat_with_agent_stream(user_text: str, username: str = "default", sess
     storage.save_messages(username, session_id, messages)
 
     yield "data: [DONE]\n\n"
+
+
+async def _multimodal_refine(question: str, answer: str, img_urls: list[str]) -> str:
+    """用多模态模型（qwen-vl系列）看图精炼答案"""
+    import dashscope
+    from http import HTTPStatus
+    import functools
+
+    def _call_vl():
+        content = [
+            {"text": f"用户问题：{question}\n\n以下是基于知识库检索结果的初步回答：\n{answer}\n\n请根据以下图片内容，对上述回答进行补充和修正，重点描述图片中能看到的信息（图表数据、结构细节等）。只输出补充内容，不要重复已有文字。"}
+        ]
+        for url in img_urls:
+            content.append({"image": url})
+        return dashscope.MultiModalConversation.call(
+            model=MM_MODEL,
+            api_key=API_KEY,
+            messages=[{"role": "user", "content": content}],
+        )
+
+    try:
+        loop = asyncio.get_event_loop()
+        resp = await loop.run_in_executor(None, functools.partial(_call_vl))
+        if resp.status_code == HTTPStatus.OK and resp.output:
+            return resp.output.choices[0].message.content[0]["text"]
+    except Exception as e:
+        print(f"[Multimodal refine] failed: {e}")
+    return ""

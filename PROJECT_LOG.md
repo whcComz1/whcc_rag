@@ -5,10 +5,11 @@
 基于 **FastAPI + LangChain + Milvus + PostgreSQL** 的 RAG（检索增强生成）聊天机器人。
 
 - 后端：Python 3.13
-- 向量库：Milvus 2.5（`192.168.100.128:19530`）
+- 向量库：Milvus 2.6（`192.168.100.128:19530`）
 - 数据库：PostgreSQL（`192.168.100.128:5432`，库 `whcc_rag`）
-- 模型：阿里百炼 qwen-plus（通过 OpenAI 兼容协议）
-- 本地模型：BGE-M3、BGE-Reranker、CLIP、BLIP（仅下载未使用）
+- 图片存储：阿里云 OSS（`ai-j-ava`）
+- 模型：阿里百炼 qwen-plus + 多模态 qwen-vl-max（通过 OpenAI 兼容协议）
+- 本地模型：BGE-M3、BGE-Reranker、CLIP（仅下载未使用）
 
 ---
 
@@ -16,7 +17,11 @@
 
 ```
 whcc_rag/
-├── .env                          # 环境变量（API Key、数据库、Milvus 等）
+├── .env                          # 环境变量（API Key、数据库、Milvus、OSS 等）
+├── .gitignore                    # Git 忽略规则
+├── .dockerignore                 # Docker 忽略规则
+├── Dockerfile                    # 后端容器镜像
+├── docker-compose.yml            # 一键部署配置
 ├── pyproject.toml                # 项目依赖（uv 管理）
 ├── uv.lock                       # 依赖锁文件
 ├── test_main.http                # REST Client 测试文件
@@ -32,15 +37,16 @@ whcc_rag/
 └── backend/
     ├── __init__.py
     ├── app.py                    # FastAPI 入口，路由定义
-    ├── agent.py                  # LangChain Agent + 对话存储
+    ├── agent.py                  # LangChain Agent + 对话存储 + 多模态精修
     ├── tools.py                  # 工具函数（天气、知识库检索、RAG 步骤推送）
     ├── rag_pipeline.py           # LangGraph RAG 决策流水线
     ├── rag_utils.py              # 检索核心（hybrid search + rerank + auto-merge）
     ├── embedding.py              # BGE-M3 稠密 + BM25 稀疏向量
     ├── image_service.py          # CLIP 向量化 + BLIP 描述（BLIP 已停用）
     ├── milvus_client.py          # Milvus 连接 + collection 管理 + 检索
-    ├── milvus_writer.py          # 向量写入（文本/图片/表格）
+    ├── milvus_writer.py          # 向量写入（文本/图片/表格）+ OSS 上传
     ├── document_loader.py        # 文档加载 + 三级分块 + 图/表提取
+    ├── oss_service.py            # 阿里云 OSS 操作（上传/签名/删除）
     ├── parent_chunk_store.py     # PostgreSQL 父块存储
     ├── database.py               # SQLAlchemy 引擎 + 建表
     ├── models.py                 # ORM 模型（User/ChatSession/ChatMessage/ParentChunk）
@@ -121,7 +127,7 @@ L1 (1200 tokens, overlap 240) ──→ 存入 DocStore（不向量化）
 | id | INT64 PK | 自动主键 |
 | dense_embedding | FLOAT_VECTOR(1024) | BGE-M3 稠密向量 |
 | sparse_embedding | SPARSE_FLOAT_VECTOR | BM25 稀疏向量（Stage 4） |
-| image_embedding | FLOAT_VECTOR(512) | CLIP 向量（Stage 多模态） |
+| image_embedding | FLOAT_VECTOR(1024) | CLIP 向量（Stage 多模态） |
 | content_type | VARCHAR(20) | text/image/table |
 | text | VARCHAR(2000) | chunk 文本 |
 | filename | VARCHAR(255) | 来源文件 |
@@ -348,7 +354,7 @@ POST /documents/upload/async → {"job_id":"abc123"}
 |------|------|
 | `embedding.py` | `increment_remove_documents()` — 扣减 N/sum_token_len/doc_freq |
 | `milvus_client.py` | `query_all()` — 分页（16384 行一页）拉全量 chunk text |
-| `app.py` | `_remove_bm25_stats()` — 查询所有 chunk → increment_remove → 删图目录 |
+| `app.py` | `_remove_bm25_stats()` — 查询所有 chunk → increment_remove → 删图目录 → 删 OSS 图片 |
 
 ---
 
@@ -372,13 +378,14 @@ POST /documents/upload/async → {"job_id":"abc123"}
 
 ```
 PDF  → pymupdf 渲染区域(get_pixmap) → PNG → pymupdf 匹配图注 → text
-Word → python-docx 拆内嵌图 → PNG → "图片来自 xxx.docx" 兜底
+Word → python-docx 拆内嵌图 → PNG → 前后文做 caption（最多 200 字）
 MD   → 正则解析 ![](path) → alt 文字 → 本地文件 → PNG
 ```
 
 - 图注匹配：图片下方最近的文本块（pymupdf page.get_text("dict") 获取文字块位置）
 - 渲染而非拆原图：PDF 文字是浮在图片上的独立图层，必须 render 页面区域
 - 所有图片统一转 PNG，按文件名分子目录 `data/images/{文件stem}/`
+- 图片上传到阿里云 OSS，存 OSS key 到 Milvus
 
 #### 表格处理
 
@@ -389,27 +396,29 @@ Excel → 原生表格 → BGE-M3
 
 #### CLIP 向量化
 
-- 模型：`openai/clip-vit-base-patch32`（本地 512 维）
+- 模型：`openai/clip-vit-base-patch32`（本地 1024 维，与 BGE-M3 对齐）
 - 远程图片（HTTP URL）跳过 CLIP
-- 非图片 chunk 用 512 维零向量占位
+- 非图片 chunk 用 1024 维零向量占位
+- 图片上传到 OSS，存 OSS key 到 Milvus
 
 | 文件 | 内容 |
 |------|------|
 | `image_service.py` | CLIP 向量化 + BLIP 描述（BLIP 已停用） |
 | `document_loader.py` | _extract_images_pdf / _extract_images_docx / _extract_images_md / _extract_tables_pdf / _extract_tables_docx |
-| `milvus_client.py` | schema 加 image_embedding(512) / content_type；索引：HNSW M=8 efConstruction=128 |
-| `milvus_writer.py` | 按 content_type 分类处理：文本/表格批量 BGE-M3，图片单张 CLIP+BGE-M3 |
-| `app.py` | 图片静态路由 `/data/images`；删除时 shutil.rmtree 清图片子目录 |
+| `milvus_client.py` | schema 加 image_embedding(1024) / content_type；索引：HNSW M=8 efConstruction=128 |
+| `milvus_writer.py` | 按 content_type 分类处理：文本/表格批量 BGE-M3，图片单张 CLIP+BGE-M3 → 上传 OSS |
+| `app.py` | 图片静态路由 `/data/images`；删除时 shutil.rmtree 清图片子目录 + OSS 清理 |
 
 #### 图片检索 + 前端展示
 
-检索结果中图片 chunk 带 Markdown 格式 `![](path)`，前端 `marked.parse()` 自动渲染：
+检索结果中图片 chunk 带 OSS 预签名 URL，前端直接用 `<img>` 展示：
 
 ```python
 # tools.py search_knowledge_base
 if ctype == "image" and img:
-    img_url = img.replace("\\", "/").replace("D:/AHU/.../data/", "/data/")
-    formatted.append(f"... (如需要，可用 ![](img_url) 嵌入)")
+    if not img.startswith("http"):
+        img = get_presigned_url(img)  # OSS key → 预签名 URL
+    formatted.append(f"... (如需要，可用 ![{source} 图{i}]({img}) 嵌入)")
 ```
 
 ---
@@ -428,6 +437,11 @@ rag_pipeline.run_rag_graph(question)
   └── retrieve_expanded → 去重 → 返回
       ↓
 Agent 生成回答（流式 SSE）
+      ↓
+多模态精修（如有图片 + MM_MODEL）
+  → VL 模型看图 → 追加补充内容
+      ↓
+最终回答
 ```
 
 ---
@@ -445,6 +459,10 @@ Agent 生成回答（流式 SSE）
 | 图注 > BLIP | BLIP 对技术图描述全错，已移除 |
 | 零向量占位 | Milvus FLOAT_VECTOR 要求所有行维度一致 |
 | collection 先建再索引再 load | 自动 load 时索引必须齐全，否则报错 |
+| OSS 替代本地存储 | 支持多实例部署，图片不丢失 |
+| 预签名 URL 删除 OSS | 手写 V1 签名对中文 key 不稳定，预签名方式与上传一致 |
+| Word 图片用上下文做 caption | 占位符无语义，检索命中率极低 |
+| 多模态精修在 worker 内执行 | 避免阻塞事件循环，前端能显示加载提示 |
 
 ---
 
@@ -453,7 +471,7 @@ Agent 生成回答（流式 SSE）
 | 方法 | 路由 | 说明 |
 |------|------|------|
 | POST | `/chat` | 非流式对话 |
-| POST | `/chat/stream` | SSE 流式对话 + 实时检索步骤 |
+| POST | `/chat/stream` | SSE 流式对话 + 实时检索步骤 + 多模态精修 |
 | GET | `/sessions` | 会话列表 |
 | GET | `/sessions/{id}` | 会话消息 |
 | DELETE | `/sessions/{id}` | 删除会话 |
@@ -461,7 +479,7 @@ Agent 生成回答（流式 SSE）
 | POST | `/documents/upload` | 同步上传 |
 | POST | `/documents/upload/async` | 异步上传（返回 job_id） |
 | GET | `/documents/upload/jobs/{id}` | 上传进度轮询 |
-| DELETE | `/documents/delete/async/{filename}` | 异步删除 |
+| DELETE | `/documents/delete/async/{filename}` | 异步删除（含 OSS 图片清理） |
 | GET | `/documents/delete/jobs/{id}` | 删除进度轮询 |
 
 ---
@@ -473,6 +491,9 @@ Agent 生成回答（流式 SSE）
 API_KEY_ALI=sk-xxx
 BASE_URL_ALI=https://dashscope.aliyuncs.com/compatible-mode/v1
 MODEL_ID_ALI=qwen-plus
+
+# 多模态模型（可选，用于图片精修）
+MM_MODEL=qwen-vl-max
 
 # 嵌入模型
 EMBEDDING_MODEL=BAAI/bge-m3
@@ -488,6 +509,12 @@ MILVUS_COLLECTION=whcc_embeddings
 # PostgreSQL
 DATABASE_URL=postgresql+psycopg2://raguser:ragpass@192.168.100.128:5432/whcc_rag
 
+# 阿里云 OSS
+OSS_ACCESS_KEY_ID=LTAI5t...
+OSS_ACCESS_KEY_SECRET=...
+OSS_BUCKET=ai-j-ava
+OSS_ENDPOINT=oss-cn-beijing.aliyuncs.com
+
 # Rerank（可选）
 RERANK_MODEL=BAAI/bge-reranker-base
 RERANK_BINDING_HOST=
@@ -500,11 +527,18 @@ LEAF_RETRIEVE_LEVEL=3
 
 # 天气
 GAODE_API_KEY=xxx
+
+# LangSmith（可选）
+LANGSMITH_TRACING=true
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_API_KEY=lsv2_pt_xxx
 ```
 
 ---
 
 ## 启动命令
+
+### 本地开发
 
 ```powershell
 # 同步依赖
@@ -518,6 +552,23 @@ http://127.0.0.1:8000      # 前端 UI
 http://127.0.0.1:8000/docs  # API 文档
 ```
 
+### Docker 部署
+
+```bash
+# 构建并启动
+docker compose up -d --build
+
+# 查看日志
+docker compose logs -f backend
+
+# 停止
+docker compose down
+
+# 访问
+http://localhost:8002      # 前端 UI
+http://localhost:8002/docs  # API 文档
+```
+
 ---
 
 ## 本地模型清单
@@ -527,5 +578,142 @@ http://127.0.0.1:8000/docs  # API 文档
 | BAAI/bge-m3 | D:/hf_cache/models--BAAI--bge-m3 | 2.2GB | 文本稠密向量 | ✅ |
 | BAAI/bge-reranker-base | D:/hf_cache/sentence_transformers/models--BAAI--bge-reranker-base | 1GB | 精排 | ✅ |
 | openai/clip-vit-base-patch32 | D:/hf_cache/models--openai--clip-vit-base-patch32 | 1.7GB | 图片向量化 | ✅ |
-| Salesforce/blip-image-captioning-base | D:/hf_cache/models--Salesforce--blip-image-captioning-base | 640MB | 图片描述 | ⚠️ 已停用 |
+
+---
+
+### Stage 14：阿里云 OSS 集成
+
+**目标**：图片存储从本地迁移到阿里云 OSS，支持预签名 URL 访问。
+
+#### 实现
+
+```
+上传：本地文件 → oss_service.upload_image() → OSS PUT（HMAC-SHA1 签名）
+检索：OSS key → get_presigned_url() → 实时签名 URL → 前端展示
+删除：OSS key → delete_by_prefix() → 逐个 DELETE（预签名方式）
+```
+
+- 手写签名，不依赖 OSS SDK（避免依赖冲突）
+- V1 签名：`Authorization: OSS {AccessKeyId}:{Signature}`
+- `load_dotenv(override=True)` 解决系统环境变量覆盖 `.env` 的问题
+
+| 文件 | 内容 |
+|------|------|
+| `oss_service.py` | upload_image / get_presigned_url / generate_image_key / delete_by_prefix |
+| `milvus_writer.py` | 上传时图片转存 OSS，存 OSS key 到 Milvus |
+| `tools.py` | 检索时 OSS key → 预签名 URL，前端可直接展示 |
+
+#### 环境变量
+
+```env
+OSS_ACCESS_KEY_ID=LTAI5t...
+OSS_ACCESS_KEY_SECRET=...
+OSS_BUCKET=ai-j-ava
+OSS_ENDPOINT=oss-cn-beijing.aliyuncs.com
+```
+
+---
+
+### Stage 15：多模态精修
+
+**目标**：检索到图片时，用多模态 VL 模型看图补充回答。
+
+```
+文本回答（第一轮）
+  ↓
+多模态模型看图精修（第二轮）
+  ↓
+最终回答 = 文本回答 + 图片分析补充
+```
+
+- 条件触发：仅当检索到图片 + 配置了 MM_MODEL + MM_MODEL ≠ LLM_MODEL
+- 同步调用（dashscope.MultiModalConversation.call）用 `run_in_executor` 包装避免阻塞事件循环
+- 前端显示橙色加载条「正在进行多模态图像理解...」
+
+| 文件 | 内容 |
+|------|------|
+| `agent.py` | `_multimodal_refine()` — 多模态精修；在 agent worker 内部执行 |
+| `frontend/script.js` | `isMultimodalLoading` 状态 + rag_step 检测 |
+| `frontend/index.html` | multimodal-loading 加载条 HTML |
+| `frontend/style.css` | 橙色加载条样式 |
+
+---
+
+### Stage 16：Word 图片检索优化
+
+**目标**：Word 文档中的图片 chunk 能被正确检索到。
+
+#### 问题
+
+原实现：图片 chunk 的文本只是 `<<IMAGE:xxx>>` 占位符，无意义 → 向量相似度低 → 检索不到。
+
+#### 修复
+
+```
+_parse_word_with_images()
+  ↓
+图片前的段落文字 → 作为 caption（最多 200 字）
+  ↓
+图片 chunk 存储时 text = caption（而非占位符）
+  ↓
+检索时图片 chunk 有语义 → 能被命中
+```
+
+| 文件 | 内容 |
+|------|------|
+| `document_loader.py` | `_parse_word_with_images` 记录 last_text 作为图片 caption |
+| `document_loader.py` | 图片 chunk 统一用 caption 做 text，不再用占位符 |
+
+---
+
+### Stage 17：删除文档自动清理 OSS
+
+**目标**：删除文档时同步清理 OSS 中的图片。
+
+#### 修复
+
+- `generate_image_key`：剥离文件扩展名，确保 key 格式 `rag_image/{stem}/{uuid}.png` 与删除 prefix 一致
+- `delete_by_prefix`：列表用 Authorization Header 签名，删除用预签名 URL 方式（解决中文 key 签名 403 问题）
+- `_remove_bm25_stats`：兼容旧格式 key（带扩展名）和新格式 key
+
+| 文件 | 内容 |
+|------|------|
+| `oss_service.py` | generate_image_key 剥离扩展名；delete_by_prefix 改用预签名 DELETE |
+| `app.py` | _remove_bm25_stats 兼容新旧两种 key 格式 |
+
+---
+
+### Stage 18：Docker 一键部署
+
+**目标**：容器化部署，一键启动。
+
+```bash
+docker compose up -d --build     # 构建并启动
+docker compose logs -f backend   # 查看日志
+docker compose down              # 停止
+```
+
+- 前端由 FastAPI StaticFiles 提供，无需单独容器
+- 后端通过 `host.docker.internal` 连接宿主机的 Milvus/PostgreSQL
+- 端口：8002（8001 被 attu 占用）
+
+| 文件 | 内容 |
+|------|------|
+| `Dockerfile` | Python 3.13-slim + uv 安装依赖 |
+| `docker-compose.yml` | 后端服务 + 环境变量覆盖 |
+| `.dockerignore` | 排除 .venv/.git/__pycache__/等 |
+
+---
+
+## 今日修复汇总（Stage 14-18）
+
+| 问题 | 原因 | 修复 |
+|------|------|------|
+| `img_url` 未定义 | tools.py 变量名 typo | `img_url` → `img` |
+| 引用来源图片不显示 | image_path 用本地路径 | 改用 OSS 预签名 URL |
+| 多模态加载提示不显示 | isThinking 在 content 到达时置 false | 新增 isMultimodalLoading 状态 |
+| Word 图片检索不到 | 图片 chunk 只有占位符 | 用前后文做 caption |
+| OSS 删除签名 403 | V1 签名对中文 key 处理不稳定 | 改用预签名 URL 方式删除 |
+| 删除文档 OSS 图片残留 | generate_image_key 带扩展名，与删除 prefix 不匹配 | 剥离扩展名 + 兼容旧格式 |
+| 系统环境变量覆盖 .env | load_dotenv 默认不覆盖 | 改用 override=True |
 

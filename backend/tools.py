@@ -32,6 +32,17 @@ def set_rag_step_queue(queue):
     else:
         _RAG_STEP_LOOP = None
 
+# 检索到的图片 OSS keys
+_FOUND_IMAGE_KEYS: list[str] = []
+
+
+def get_found_images() -> list[str]:
+    """获取并清空检索到的图片 OSS key""" 
+    global _FOUND_IMAGE_KEYS
+    keys = _FOUND_IMAGE_KEYS
+    _FOUND_IMAGE_KEYS = []
+    return keys
+
 
 def emit_rag_step(icon: str, label: str, detail: str = "", sources: list = None,
                   confidence: str = None, confidence_label: str = None):
@@ -135,11 +146,15 @@ def search_knowledge_base(query: str) -> str:
             "text_preview": (doc.get("text", "") or "")[:100],
             "score": round(score, 4),
         }
-        # 图片类型添加图片路径
+        # 图片类型添加图片路径（OSS key → 预签名 URL）
         if doc.get("content_type") == "image" and doc.get("image_path"):
             img_path = doc["image_path"].replace("\\", "/")
-            if "data/" in img_path:
-                img_path = "/data/" + img_path.split("data/")[-1]
+            if not img_path.startswith("http"):
+                try:
+                    from .oss_service import get_presigned_url
+                    img_path = get_presigned_url(img_path)
+                except Exception:
+                    pass
             source_item["image_path"] = img_path
         sources.append(source_item)
 
@@ -188,7 +203,8 @@ def search_knowledge_base(query: str) -> str:
         ctype = doc.get("content_type", "text")
         img = doc.get("image_path", "")
         if ctype == "image" and img:
-            # OSS key → 实时生成预签名 URL
+            _FOUND_IMAGE_KEYS.append(img)
+            # OSS key → 实时签名 URL
             if not img.startswith("http"):
                 try:
                     from .oss_service import get_presigned_url
@@ -200,7 +216,7 @@ def search_knowledge_base(query: str) -> str:
                 f"    (如需要，可在回答中用 ![{source} 图{i}]({img}) 嵌入这张图片)"
             )
             # 强制把图片嵌入检索结果，LLM会看到这张图
-            formatted.append(f"    ![{source} P{page}]({img_url})")
+            formatted.append(f"    ![{source} P{page}]({img})")
         elif ctype == "table":
             formatted.append(f"[{i}] {source} (Page {page}) [表格]:\n{text}")
         else:

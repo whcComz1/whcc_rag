@@ -107,6 +107,18 @@ body {
 .steps div { color: #555; margin: 2px 0; }
 .steps small { color: #aaa; margin-left: 4px; }
 
+.multimodal-loading {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 12px; margin-top: 8px;
+    background: #fff3e0; border-radius: 8px;
+    font-size: 13px; color: #e65100;
+}
+.multimodal-loading .dot {
+    display: inline-block; width: 5px; height: 5px;
+    background: #e65100; border-radius: 50%;
+    animation: db 1.4s infinite ease-in-out both;
+}
+
 /* 输入 */
 .input-bar {
     display: flex; align-items: flex-end; gap: 8px;

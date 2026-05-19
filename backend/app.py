@@ -263,14 +263,16 @@ def _remove_bm25_stats(filename: str):
             shutil.rmtree(str(img_subdir))
     except Exception:
         pass
-    # 删 OSS 图片
+    # 删 OSS 图片（兼容旧格式 key 带扩展名）
     try:
         from .oss_service import delete_by_prefix
-        prefix = f"rag_image/{Path(filename).stem}/"
-        deleted = delete_by_prefix(prefix)
-        print(f"[OSS] 已删除 {deleted} 张图片: {prefix}")
-    except Exception:
-        pass
+        stem = Path(filename).stem
+        deleted = 0
+        for prefix in [f"rag_image/{stem}/", f"rag_image/{filename}/"]:
+            deleted += delete_by_prefix(prefix)
+        print(f"[OSS] 已删除 {deleted} 张图片: {filename}")
+    except Exception as e:
+        print(f"[OSS] 删除图片失败: {e}")
 
 
 def _process_and_store(file_path: str, filename: str) -> DocumentUploadResponse:
