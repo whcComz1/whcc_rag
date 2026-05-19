@@ -1,0 +1,13 @@
+.venv/
+.git/
+.idea/
+__pycache__/
+*.pyc
+.env
+data/uploads/
+data/images/
+*.log
+test_*.py
+test_main.http
+笔记.md
+PROJECT_LOG.md
